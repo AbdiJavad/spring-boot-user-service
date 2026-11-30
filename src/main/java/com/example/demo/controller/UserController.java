@@ -2,6 +2,7 @@ package com.example.demo.controller;
 
 import com.example.demo.dto.UserDTO;
 import com.example.demo.dto.UserRegistrationDto;
+import com.example.demo.idempotency.Idempotent;
 import com.example.demo.service.UserService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -21,6 +22,7 @@ public class UserController {
         this.userService = userService;
     }
 
+    @Idempotent
     @PostMapping("/register")
     public ResponseEntity<UserDTO> registerUser(@Valid @RequestBody UserRegistrationDto registrationDto) {
         UserDTO createdUser = userService.registerUser(registrationDto);
