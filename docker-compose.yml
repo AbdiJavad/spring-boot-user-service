@@ -1,118 +1,99 @@
+version: '3.8'
+
 services:
   postgres:
     image: postgres:16-alpine
+    container_name: user-service-db
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-demo_db}
-      POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      POSTGRES_DB: ${DB_NAME:-userservice}
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
+    ports:
+      - "5432:5432"
     volumes:
-    - postgres_data:/var/lib/postgresql/data
-    - ./docker/init-db.sql:/docker-entrypoint-initdb.d/10-shedlock.sql:ro
+      - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test:
-      - CMD-SHELL
-      - pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-postgres} -d ${DB_NAME:-userservice}"]
       interval: 5s
       timeout: 5s
       retries: 5
-      start_period: 10s
     networks:
-    - backend-net
-    restart: unless-stopped
-  app:
-    build: .
+      - app-network
+
+  redis:
+    image: redis:7-alpine
+    container_name: user-service-redis
     ports:
-    - 127.0.0.1:9090:9090
-    environment:
-      SPRING_PROFILES_ACTIVE: docker
-      APPLICATION_SECURITY_JWT_SECRET_KEY: ${JWT_SECRET:?Set JWT_SECRET in .env}
-      SERVER_PORT: '9090'
-      MANAGEMENT_OTLP_TRACING_ENDPOINT: http://jaeger:4318/v1/traces
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-demo_db}
-      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-postgres}
-      SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
-      SPRING_JPA_HIBERNATE_DDL_AUTO: validate
-      SPRING_DATA_REDIS_HOST: redis
-      SPRING_DATA_REDIS_PORT: '6379'
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - app-network
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: user-service-app
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
-    healthcheck:
-      test:
-      - CMD-SHELL
-      - wget --no-verbose --tries=1 --spider http://127.0.0.1:9090/actuator/health/readiness
-        || exit 1
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 120s
-    networks:
-    - backend-net
-    - monitoring
+    environment:
+      - SPRING_PROFILES_ACTIVE=prod
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/${DB_NAME:-userservice}
+      - SPRING_DATASOURCE_USERNAME=${DB_USER:-postgres}
+      - SPRING_DATASOURCE_PASSWORD=${DB_PASSWORD:-postgres}
+      - SPRING_DATA_REDIS_HOST=redis
+      - SPRING_DATA_REDIS_PORT=6379
+      - JWT_SECRET=${JWT_SECRET:-defaultSecretKeyForProductionMustBeChanged1234567890}
+    ports:
+      - "8080:8080"
     restart: unless-stopped
+    networks:
+      - app-network
+
   prometheus:
-    image: prom/prometheus:v3.1.0
-    volumes:
-    - ./docker/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
-    - prometheus_data:/prometheus
+    image: prom/prometheus:v2.51.0
+    container_name: user-service-prometheus
     ports:
-    - 127.0.0.1:9091:9090
-    depends_on:
-      app:
-        condition: service_healthy
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
     networks:
-    - monitoring
-    restart: unless-stopped
+      - app-network
+
   grafana:
-    image: grafana/grafana:11.4.0
-    environment:
-      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:?Set GRAFANA_ADMIN_USER in .env}
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD
-        in .env}
-      GF_USERS_ALLOW_SIGN_UP: 'false'
+    image: grafana/grafana:10.4.0
+    container_name: user-service-grafana
     ports:
-    - 127.0.0.1:3000:3000
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER:-admin}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-admin}
     volumes:
-    - grafana_data:/var/lib/grafana
-    - ./grafana/provisioning:/etc/grafana/provisioning:ro
-    - ./grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
     depends_on:
-    - prometheus
+      - prometheus
     networks:
-    - monitoring
-    restart: unless-stopped
-  jaeger:
-    image: jaegertracing/all-in-one:1.60
-    environment:
-    - COLLECTOR_OTLP_ENABLED=true
-    ports:
-    - 127.0.0.1:16686:16686
-    - 127.0.0.1:4317:4317
-    - 127.0.0.1:4318:4318
-    networks:
-    - monitoring
-    restart: unless-stopped
-  redis:
-    image: redis:7-alpine
-    networks:
-    - backend-net
-    healthcheck:
-      test:
-      - CMD
-      - redis-cli
-      - ping
-      interval: 5s
-      timeout: 3s
-      retries: 5
-    restart: unless-stopped
-networks:
-  backend-net:
-    driver: bridge
-  monitoring:
-    driver: bridge
+      - app-network
+
 volumes:
-  postgres_data: null
-  prometheus_data: null
-  grafana_data: null
+  postgres_data:
+  redis_data:
+  prometheus_data:
+  grafana_data:
+
+networks:
+  app-network:
+    driver: bridge
