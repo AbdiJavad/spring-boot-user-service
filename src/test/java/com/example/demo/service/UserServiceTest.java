@@ -30,6 +30,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
+@org.mockito.junit.jupiter.MockitoSettings(strictness = org.mockito.quality.Strictness.LENIENT)
 @DisplayName("UserService Unit Tests - Branch & Edge Case Coverage")
 class UserServiceTest {
 
@@ -171,7 +172,8 @@ class UserServiceTest {
         @Test
         @DisplayName("Branch: Should delete user when id exists")
         void shouldDeleteUserWhenExists() {
-            when(userRepository.existsById(5L)).thenReturn(true);
+            User user = User.builder().id(5L).email("test@example.com").build();
+            when(userRepository.findById(5L)).thenReturn(Optional.of(user));
 
             userService.deleteUser(5L);
 
@@ -181,7 +183,7 @@ class UserServiceTest {
         @Test
         @DisplayName("Branch: Should throw ResourceNotFoundException when deleting non-existent id")
         void shouldThrowExceptionWhenDeletingNonExistentUser() {
-            when(userRepository.existsById(999L)).thenReturn(false);
+            when(userRepository.findById(999L)).thenReturn(Optional.empty());
 
             assertThatThrownBy(() -> userService.deleteUser(999L))
                     .isInstanceOf(ResourceNotFoundException.class)

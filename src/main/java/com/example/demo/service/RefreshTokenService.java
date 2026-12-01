@@ -1,5 +1,8 @@
 package com.example.demo.service;
 
+import com.example.demo.audit.AuditOutcome;
+import com.example.demo.audit.SecurityAuditService;
+import com.example.demo.audit.SecurityEventType;
 import com.example.demo.dto.RefreshTokenResult;
 import com.example.demo.exception.InvalidRefreshTokenException;
 import com.example.demo.model.RefreshToken;
@@ -16,6 +19,7 @@ import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.Map;
 import java.util.UUID;
 
 @Service
@@ -23,6 +27,7 @@ import java.util.UUID;
 public class RefreshTokenService {
 
     private final RefreshTokenRepository refreshTokenRepository;
+    private final SecurityAuditService securityAuditService;
     private final SecureRandom secureRandom = new SecureRandom();
 
     @Value("${app.security.refresh-token-validity-seconds:604800}")
@@ -72,9 +77,20 @@ public class RefreshTokenService {
         RefreshToken oldToken = refreshTokenRepository.findByTokenHash(tokenHash)
                 .orElseThrow(() -> new InvalidRefreshTokenException("Refresh token not found"));
 
+        User owner = oldToken.getUser();
+
         if (oldToken.isRevoked()) {
-            // Token Reuse / Theft Detection: Revoke entire token family!
             refreshTokenRepository.revokeTokenFamily(oldToken.getFamilyId());
+            if (securityAuditService != null) {
+                securityAuditService.record(
+                        SecurityEventType.TOKEN_REUSE_DETECTED,
+                        AuditOutcome.ALERT,
+                        owner != null ? owner.getEmail() : null,
+                        owner != null ? owner.getId() : null,
+                        "token_family:" + oldToken.getFamilyId(),
+                        Map.of("familyId", oldToken.getFamilyId(), "action", "REVOKED_ENTIRE_FAMILY")
+                );
+            }
             throw new InvalidRefreshTokenException("Token reuse detected! Entire token family has been revoked.");
         }
 
@@ -84,17 +100,15 @@ public class RefreshTokenService {
             throw new InvalidRefreshTokenException("Refresh token has expired");
         }
 
-        // Mark old token as revoked
         oldToken.setRevoked(true);
 
-        // Generate new token in the same family
         String newRawToken = generateSecureToken();
         String newTokenHash = hashToken(newRawToken);
         oldToken.setReplacedByToken(newTokenHash);
         refreshTokenRepository.save(oldToken);
 
         RefreshToken newToken = RefreshToken.builder()
-                .user(oldToken.getUser())
+                .user(owner)
                 .tokenHash(newTokenHash)
                 .expiryDate(Instant.now().plusSeconds(refreshTokenValiditySeconds))
                 .revoked(false)
@@ -102,6 +116,18 @@ public class RefreshTokenService {
                 .build();
 
         RefreshToken saved = refreshTokenRepository.save(newToken);
+
+        if (securityAuditService != null) {
+            securityAuditService.record(
+                    SecurityEventType.TOKEN_REFRESHED,
+                    AuditOutcome.SUCCESS,
+                    owner != null ? owner.getEmail() : null,
+                    owner != null ? owner.getId() : null,
+                    "token_family:" + oldToken.getFamilyId(),
+                    Map.of("familyId", oldToken.getFamilyId())
+            );
+        }
+
         return new RefreshTokenResult(saved, newRawToken);
     }
 
@@ -112,28 +138,32 @@ public class RefreshTokenService {
                 .orElseThrow(() -> new InvalidRefreshTokenException("Refresh token not found"));
         refreshToken.setRevoked(true);
         refreshTokenRepository.save(refreshToken);
+
+        User owner = refreshToken.getUser();
+        if (securityAuditService != null) {
+            securityAuditService.record(
+                    SecurityEventType.USER_LOGOUT,
+                    AuditOutcome.SUCCESS,
+                    owner != null ? owner.getEmail() : null,
+                    owner != null ? owner.getId() : null,
+                    "token_family:" + refreshToken.getFamilyId(),
+                    Map.of("familyId", refreshToken.getFamilyId())
+            );
+        }
     }
 
     public String hashToken(String rawToken) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             byte[] encodedhash = digest.digest(rawToken.getBytes(StandardCharsets.UTF_8));
-            StringBuilder hexString = new StringBuilder(2 * encodedhash.length);
-            for (byte b : encodedhash) {
-                String hex = Integer.toHexString(0xff & b);
-                if (hex.length() == 1) {
-                    hexString.append('0');
-                }
-                hexString.append(hex);
-            }
-            return hexString.toString();
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(encodedhash);
         } catch (NoSuchAlgorithmException e) {
-            throw new RuntimeException("SHA-256 algorithm not found", e);
+            throw new IllegalStateException("SHA-256 algorithm not available", e);
         }
     }
 
     private String generateSecureToken() {
-        byte[] randomBytes = new byte[32];
+        byte[] randomBytes = new byte[48];
         secureRandom.nextBytes(randomBytes);
         return Base64.getUrlEncoder().withoutPadding().encodeToString(randomBytes);
     }

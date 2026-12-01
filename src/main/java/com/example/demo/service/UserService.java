@@ -1,5 +1,8 @@
 package com.example.demo.service;
 
+import com.example.demo.audit.AuditOutcome;
+import com.example.demo.audit.SecurityAuditService;
+import com.example.demo.audit.SecurityEventType;
 import com.example.demo.dto.UserDTO;
 import com.example.demo.dto.UserRegistrationDto;
 import com.example.demo.exception.EmailAlreadyExistsException;
@@ -9,10 +12,12 @@ import com.example.demo.model.User;
 import com.example.demo.repository.UserRepository;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 @Service
@@ -21,13 +26,25 @@ public class UserService {
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
     private final MeterRegistry meterRegistry;
+    private final SecurityAuditService securityAuditService;
     private final Counter registrationSuccessCounter;
     private final Counter registrationFailureCounter;
 
     public UserService(UserRepository userRepository, PasswordEncoder passwordEncoder, MeterRegistry meterRegistry) {
+        this(userRepository, passwordEncoder, meterRegistry, null);
+    }
+
+    @Autowired
+    public UserService(
+            UserRepository userRepository,
+            PasswordEncoder passwordEncoder,
+            MeterRegistry meterRegistry,
+            SecurityAuditService securityAuditService
+    ) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.meterRegistry = meterRegistry;
+        this.securityAuditService = securityAuditService;
         if (meterRegistry != null) {
             this.registrationSuccessCounter = Counter.builder("user.registration.total")
                     .tag("status", "success")
@@ -61,10 +78,31 @@ public class UserService {
                 registrationSuccessCounter.increment();
             }
 
+            if (securityAuditService != null) {
+                securityAuditService.record(
+                        SecurityEventType.USER_REGISTERED,
+                        AuditOutcome.SUCCESS,
+                        savedUser.getEmail(),
+                        savedUser.getId(),
+                        "user:" + savedUser.getId(),
+                        Map.of("role", savedUser.getRole().name())
+                );
+            }
+
             return mapToDTO(savedUser);
         } catch (Exception e) {
             if (registrationFailureCounter != null) {
                 registrationFailureCounter.increment();
+            }
+            if (securityAuditService != null) {
+                securityAuditService.record(
+                        SecurityEventType.USER_REGISTRATION_FAILED,
+                        AuditOutcome.FAILURE,
+                        dto != null ? dto.email() : "unknown",
+                        null,
+                        "auth:register",
+                        Map.of("reason", e.getClass().getSimpleName())
+                );
             }
             throw e;
         }
@@ -83,10 +121,20 @@ public class UserService {
     }
 
     public void deleteUser(Long id) {
-        if (!userRepository.existsById(id)) {
-            throw new ResourceNotFoundException("User not found with id: " + id);
-        }
+        User user = userRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found with id: " + id));
         userRepository.deleteById(id);
+
+        if (securityAuditService != null) {
+            securityAuditService.record(
+                    SecurityEventType.USER_DELETED,
+                    AuditOutcome.SUCCESS,
+                    null,
+                    null,
+                    "user:" + id,
+                    Map.of("deletedUserEmail", user.getEmail())
+            );
+        }
     }
 
     private UserDTO mapToDTO(User user) {
