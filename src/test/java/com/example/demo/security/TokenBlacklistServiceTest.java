@@ -1,12 +1,13 @@
 package com.example.demo.security;
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 
@@ -30,11 +31,17 @@ class TokenBlacklistServiceTest {
     @Mock
     private ValueOperations<String, String> valueOperations;
 
-    @InjectMocks
+    private SimpleMeterRegistry meterRegistry;
     private TokenBlacklistService tokenBlacklistService;
 
     @BeforeEach
     void setUp() {
+        meterRegistry = new SimpleMeterRegistry();
+        tokenBlacklistService = new TokenBlacklistService(
+                redisTemplate,
+                jwtService,
+                meterRegistry
+        );
         lenient().when(redisTemplate.opsForValue()).thenReturn(valueOperations);
     }
 
@@ -43,7 +50,7 @@ class TokenBlacklistServiceTest {
     void shouldBlacklistTokenSuccessfully() {
         String token = "dummy.jwt.token";
         String jti = "test-jti-123";
-        Date futureExpiry = new Date(System.currentTimeMillis() + 60000); // 1 minute in future
+        Date futureExpiry = new Date(System.currentTimeMillis() + 60000);
 
         when(jwtService.extractJti(token)).thenReturn(jti);
         when(jwtService.extractExpiration(token)).thenReturn(futureExpiry);
@@ -56,6 +63,12 @@ class TokenBlacklistServiceTest {
                 anyLong(),
                 eq(TimeUnit.MILLISECONDS)
         );
+
+        assertThat(meterRegistry.get("security.token.blacklist.operations")
+                .tag("operation", "blacklist")
+                .tag("status", "success")
+                .counter()
+                .count()).isEqualTo(1.0);
     }
 
     @Test
@@ -67,6 +80,10 @@ class TokenBlacklistServiceTest {
         boolean isBlacklisted = tokenBlacklistService.isBlacklisted(jti);
 
         assertThat(isBlacklisted).isTrue();
+        assertThat(meterRegistry.get("security.token.blacklist.lookups")
+                .tag("result", "hit")
+                .counter()
+                .count()).isEqualTo(1.0);
     }
 
     @Test
@@ -78,5 +95,25 @@ class TokenBlacklistServiceTest {
         boolean isBlacklisted = tokenBlacklistService.isBlacklisted(jti);
 
         assertThat(isBlacklisted).isFalse();
+        assertThat(meterRegistry.get("security.token.blacklist.lookups")
+                .tag("result", "miss")
+                .counter()
+                .count()).isEqualTo(1.0);
+    }
+
+    @Test
+    @DisplayName("should fail open and record error metric when Redis throws an exception")
+    void shouldFailOpenWhenRedisLookupFails() {
+        String jti = "test-jti-error";
+        when(redisTemplate.hasKey("blacklist:token:" + jti))
+                .thenThrow(new RedisConnectionFailureException("Redis blip"));
+
+        boolean isBlacklisted = tokenBlacklistService.isBlacklisted(jti);
+
+        assertThat(isBlacklisted).isFalse();
+        assertThat(meterRegistry.get("security.token.blacklist.lookups")
+                .tag("result", "error")
+                .counter()
+                .count()).isEqualTo(1.0);
     }
 }
