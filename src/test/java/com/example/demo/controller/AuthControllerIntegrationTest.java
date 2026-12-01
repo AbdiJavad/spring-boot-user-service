@@ -9,6 +9,8 @@ import com.example.demo.model.User;
 import com.example.demo.ratelimit.RateLimitFilter;
 import com.example.demo.repository.RefreshTokenRepository;
 import com.example.demo.repository.UserRepository;
+import com.example.demo.service.RefreshTokenService;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletRequest;
@@ -47,6 +49,9 @@ class AuthControllerIntegrationTest extends AbstractIntegrationTest {
 
     @Autowired
     private MockMvc mockMvc;
+
+    @Autowired
+    private RefreshTokenService refreshTokenService;
 
     @Autowired
     private ObjectMapper objectMapper;
@@ -145,7 +150,7 @@ class AuthControllerIntegrationTest extends AbstractIntegrationTest {
 
         assertThat(rotatedResponse.refreshToken()).isNotEqualTo(initialRefreshToken);
 
-        var oldTokenEntity = refreshTokenRepository.findByTokenHash(hashToken(initialRefreshToken));
+        var oldTokenEntity = refreshTokenRepository.findByTokenHash(refreshTokenService.hashToken(initialRefreshToken));
         assertThat(oldTokenEntity).isPresent();
         assertThat(oldTokenEntity.get().isRevoked()).isTrue();
     }
@@ -183,7 +188,7 @@ class AuthControllerIntegrationTest extends AbstractIntegrationTest {
                 .andExpect(status().isNoContent());
 
         // 4. اعتبارسنجی باطل شدن رفرش توکن در دیتابیس
-        var tokenEntity = refreshTokenRepository.findByTokenHash(hashToken(refreshToken));
+        var tokenEntity = refreshTokenRepository.findByTokenHash(refreshTokenService.hashToken(refreshToken));
         assertThat(tokenEntity).isPresent();
         assertThat(tokenEntity.get().isRevoked()).isTrue();
 
